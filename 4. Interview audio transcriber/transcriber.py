@@ -18,6 +18,14 @@ from typing import List, Dict, Any
 # Load environment variables from .env file
 load_dotenv()
 
+
+# Load Trust Store if specified in .env (must install truststore)
+if os.getenv("USE_TRUST_STORE_SSL"): #set to true if you want to use while using zscaler
+    import truststore
+    truststore.inject_into_ssl()
+    os.environ.pop("SSL_CERT_FILE", None)
+
+
 # Get API key from environment variable
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 if not OPENAI_API_KEY:
@@ -479,7 +487,10 @@ async def process_audio_folder(input_dir, output_dir=None, transcription_model="
         
         # Create output directory if it doesn't exist
         os.makedirs(output_dir, exist_ok=True)
-        
+
+        # Convert any .mkv video files to .wav first
+        convert_mkv_to_wav(input_dir)
+
         # Find all audio files
         audio_extensions = ('.mp3', '.mp4', '.wav', '.m4a', '.ogg', '.flac', '.aac', '.wma')
         audio_files = []
@@ -541,18 +552,43 @@ async def process_audio_folder(input_dir, output_dir=None, transcription_model="
         print(f"Error processing folder {input_dir}: {str(e)}")
         return False
 
+def clean_env_path(path):
+    """Cleans and normalizes a .env path with quotes."""
+    if not path:
+        return ""
+    # Strip surrounding quotes and replace escape sequences
+    return os.path.normpath(path.strip().strip('"').replace('\\', '/'))
+
 def get_user_input():
     """Get user input for processing parameters."""
     print("\nAudio Transcription and Summarization Tool")
     print("=========================================")
-    
-    # Get input directory
-    input_dir = input("\nEnter the path to the folder containing audio files: ").strip()
-    input_dir = input_dir.replace('"', '').replace("'", "")  # Remove quotes if present
-    
-    # Set default output directory relative to the script location
+
+
+    # Set default input and output directory relative to the script location
     script_dir = Path(__file__).parent
+    default_input_dir = script_dir / "Input files"
     default_output_dir = script_dir / "Output files"
+
+    # Overwrite default Audio file locations and output folders if user has specified in .env
+
+    audio_env = clean_env_path(os.getenv("DEFAULT_AUDIO_FILE_LOCATION"))
+    output_env = clean_env_path(os.getenv("DEFAULT_OUTPUT_LOCATION"))
+
+    if os.getenv("DEFAULT_AUDIO_FILE_LOCATION"):
+        default_input_dir = audio_env.strip().strip('"')
+    if os.getenv("DEFAULT_OUTPUT_LOCATION"):
+        default_output_dir = output_env.strip().strip('"')
+
+    # Get input directory
+    input_prompt = f"\nEnter the path to the folder containing audio files (default: {default_input_dir}): "
+    input_dir = input(input_prompt).strip()
+    if not input_dir:
+        input_dir = default_input_dir
+    else:
+        # Convert to string before using string methods
+        input_dir = str(input_dir).replace('"', '').replace("'", "")  # Remove quotes if present
+
     
     # Get output directory
     output_prompt = f"\nEnter the path to save output files (default: {default_output_dir}): "
@@ -611,6 +647,49 @@ def get_user_input():
         "summary_model": summary_model,
         "create_summary": create_summary
     }
+
+def convert_mkv_to_wav(input_dir):
+    """
+    Converts all .mkv files in the input directory to .wav format using ffmpeg.
+    Skips conversion if .wav already exists for a given .mkv file.
+    """
+    from pathlib import Path
+
+    input_path = Path(input_dir)
+    if not input_path.exists():
+        print(f"Input directory does not exist: {input_dir}")
+        return
+
+    mkv_files = list(input_path.glob("*.mkv"))
+    if not mkv_files:
+        return
+
+    print(f"Found {len(mkv_files)} .mkv file(s) to convert to .wav")
+
+    for video_file in mkv_files:
+        audio_file = video_file.with_suffix(".wav")
+        if audio_file.exists():
+            print(f".wav already exists for: {video_file.name}")
+            continue
+
+        command = [
+            "ffmpeg",
+            "-y",                # overwrite if necessary
+            "-i", str(video_file),
+            "-vn",               # no video
+            "-acodec", "pcm_s16le",
+            "-ar", "44100",
+            "-ac", "2",
+            str(audio_file)
+        ]
+
+        print(f"Extracting audio from: {video_file.name}")
+        try:
+            subprocess.run(command, check=True, capture_output=True)
+            print(f"Created: {audio_file.name}")
+        except subprocess.CalledProcessError as e:
+            print(f"[ERROR] Failed to convert {video_file.name}: {e.stderr.decode().strip()}")
+
 
 async def async_main():
     """Async main function to run the script."""
